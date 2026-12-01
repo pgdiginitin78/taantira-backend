@@ -1,10 +1,5 @@
 const env = require('../config/env');
 
-/**
- * Self-hosted OSRM integration.
- * Never uses public demo routing servers in production.
- * If OSRM_BASE_URL is unset, returns { configured: false } cleanly without inventing distance or ETA.
- */
 const getRouteBetweenPoints = async ({ fromLat, fromLng, toLat, toLng }) => {
   if (!env.osrmBaseUrl) {
     return {

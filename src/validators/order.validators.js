@@ -1,24 +1,56 @@
 const yup = require('yup');
 const { ORDER_STATUSES } = require('../config/constants');
 
+const measurementsSchema = yup
+  .object({
+    hip_in: yup.string().trim().max(20).nullable(),
+    waist_in: yup.string().trim().max(20).nullable(),
+    length_in: yup.string().trim().max(20).nullable(),
+    bust_in: yup.string().trim().max(20).nullable(),
+  })
+  .default(undefined)
+  .nullable()
+  .optional();
+
 const cartItemAddSchema = yup.object({
   product_id: yup.number().integer().positive().required('Product ID is required'),
   variant_id: yup.number().integer().positive().required('Variant ID is required'),
   quantity: yup.number().integer().min(1).max(20).default(1),
-  custom_options: yup.object({
-    matching_blouse: yup.boolean().default(false),
-    blouse_stitching_notes: yup.string().max(200).nullable(),
-    petticoat: yup.boolean().default(false),
-    gift_wrap: yup.boolean().default(false),
-    gift_box: yup.boolean().default(false),
-    tote_bag: yup.boolean().default(false),
-    customisation_notes: yup.string().max(250).nullable(),
-  }).nullable(),
+  custom_options: yup
+    .object({
+      ready_to_wear: yup.string().oneOf(['free_size', 'customise']).nullable().optional(),
+      measurements: measurementsSchema,
+      matching_blouse: yup.boolean().default(false),
+      blouse_stitching_notes: yup.string().max(200).nullable(),
+      petticoat: yup.boolean().default(false),
+      gift_wrap: yup.boolean().default(false),
+      gift_box: yup.boolean().default(false),
+      tote_bag: yup.boolean().default(false),
+      customisation_notes: yup.string().max(250).nullable(),
+    })
+    .nullable(),
 });
 
 const cartItemUpdateSchema = yup.object({
-  quantity: yup.number().integer().min(1).max(20).required('Quantity is required'),
-});
+  quantity: yup.number().integer().min(1).max(20).optional(),
+  custom_options: yup
+    .object({
+      ready_to_wear: yup.string().oneOf(['free_size', 'customise']).nullable().optional(),
+      measurements: measurementsSchema,
+      matching_blouse: yup.boolean().default(false),
+      blouse_stitching_notes: yup.string().max(200).nullable(),
+      petticoat: yup.boolean().default(false),
+      gift_wrap: yup.boolean().default(false),
+      gift_box: yup.boolean().default(false),
+      tote_bag: yup.boolean().default(false),
+      customisation_notes: yup.string().max(250).nullable(),
+    })
+    .default(undefined)
+    .nullable()
+    .optional(),
+}).test('at-least-one-field', 'Provide quantity or custom_options to update', (val) =>
+  Boolean(val && (val.quantity !== undefined || val.custom_options !== undefined))
+);
 
 const couponApplySchema = yup.object({
   code: yup.string().trim().uppercase().min(3).max(50).required('Coupon code is required'),
@@ -51,6 +83,8 @@ const checkoutSchema = yup.object({
     address_line1: yup.string().trim().min(5).required('Address line 1 is required'),
     address_line2: yup.string().trim().nullable(),
     landmark: yup.string().trim().nullable(),
+    taluka: yup.string().trim().max(100).nullable(),
+    district: yup.string().trim().max(100).nullable(),
     city: yup.string().trim().required('City is required'),
     state: yup.string().trim().required('State is required'),
     pincode: yup.string().trim().matches(/^\d{6}$/, 'Valid 6-digit PIN code is required').required('PIN code is required'),

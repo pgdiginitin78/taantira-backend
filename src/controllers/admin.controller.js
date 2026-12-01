@@ -30,6 +30,7 @@ const {
   AdminAuditLog,
   SystemSetting,
 } = require('../models');
+const { ADMIN_ROLES } = require('../config/constants');
 const { recordAuditLog } = require('../middleware/audit');
 const { sendSuccess } = require('../utils/response');
 const { AppError } = require('../utils/errors');
@@ -95,7 +96,6 @@ const getDashboardAnalytics = async (req, res, next) => {
     const cancelledOrders = orders.filter((o) => o.status === 'cancelled').length;
     const deliveredOrders = orders.filter((o) => o.status === 'delivered').length;
 
-    // 1. Sales and revenue trend + 2. Orders by day/month + 7. Cancellation trend
     const dailyMap = new Map();
     const monthlyMap = new Map();
     const statusMap = new Map();
@@ -145,14 +145,12 @@ const getDashboardAnalytics = async (req, res, next) => {
       }
     }
 
-    // 8. Refund trend
     const refundTrendMap = new Map();
     for (const r of refunds) {
       const day = new Date(r.created_at).toISOString().slice(0, 10);
       refundTrendMap.set(day, (refundTrendMap.get(day) || 0) + Number(r.amount));
     }
 
-    // 10. Delivery performance
     const partnerPerfMap = new Map();
     for (const a of assignments) {
       const name = a.partner?.user?.full_name || `Partner #${a.delivery_partner_id}`;
@@ -163,7 +161,6 @@ const getDashboardAnalytics = async (req, res, next) => {
       partnerPerfMap.set(name, rec);
     }
 
-    // 11. Inventory movements
     const invMoveMap = new Map();
     for (const m of stockMovements) {
       const type = m.movement_type;
@@ -302,12 +299,21 @@ const listStaffAndRoles = async (req, res, next) => {
 const createStaffUser = async (req, res, next) => {
   try {
     const { full_name, email, phone, password, role_slug } = req.body;
+    if (!ADMIN_ROLES.includes(role_slug)) {
+      return next(new AppError('Select a valid operational staff role', 400, 'INVALID_ROLE'));
+    }
+    const existing = await User.findOne({ where: { email } });
+    if (existing) return next(new AppError('An account with this email already exists', 409, 'EMAIL_EXISTS'));
+
     const role = await Role.findOne({ where: { slug: role_slug } });
     if (!role) return next(new AppError('Invalid role', 400, 'INVALID_ROLE'));
 
     const password_hash = await bcrypt.hash(password, 10);
     const created = await sequelize.transaction(async (transaction) => {
-      const user = await User.create({ full_name, email, phone, password_hash, status: 'active' }, { transaction });
+      const user = await User.create(
+        { full_name, email, phone, password_hash, status: 'active', is_email_verified: true },
+        { transaction }
+      );
       await UserRole.create({ user_id: user.id, role_id: role.id }, { transaction });
       await recordAuditLog({
         actorId: req.user.id,
@@ -372,7 +378,6 @@ const listAuditLogs = async (req, res, next) => {
   }
 };
 
-// Support Tickets
 const listTickets = async (req, res, next) => {
   try {
     const isStaffUser = (req.user.roles || []).some((r) => r !== 'customer' && r !== 'delivery_partner');

@@ -47,6 +47,38 @@ const env = {
     max: toInt(process.env.RATE_LIMIT_MAX, 300),
     authMax: toInt(process.env.AUTH_RATE_LIMIT_MAX, 25),
   },
+  smtp: (() => {
+    const host = (process.env.SMTP_HOST || '').trim();
+    const port = toInt(process.env.SMTP_PORT, 587);
+    const user = (process.env.SMTP_USER || '').trim();
+    const rawPass = process.env.SMTP_PASS || process.env.SMTP_APP_PASSWORD || '';
+    const pass = host.toLowerCase().includes('gmail.com')
+      ? rawPass.replace(/\s+/g, '')
+      : rawPass;
+    const secure =
+      process.env.SMTP_SECURE !== undefined && process.env.SMTP_SECURE !== ''
+        ? process.env.SMTP_SECURE === 'true'
+        : port === 465;
+    return {
+      host,
+      port,
+      secure,
+      user,
+      pass,
+      from: (
+        process.env.SMTP_FROM ||
+        user ||
+        'Taantira  <no-reply@taantira.com>'
+      ).trim(),
+    };
+  })(),
+  otp: {
+    ttlMinutes: toInt(process.env.OTP_TTL_MINUTES, 10),
+    resendCooldownSeconds: toInt(process.env.OTP_RESEND_COOLDOWN_SECONDS, 30),
+    exposeDevOtp:
+      process.env.OTP_DEV_PREVIEW === 'true' ||
+      (!isVercelOrProd && process.env.OTP_DEV_PREVIEW !== 'false'),
+  },
 };
 
 module.exports = env;

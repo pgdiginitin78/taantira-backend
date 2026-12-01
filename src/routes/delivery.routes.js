@@ -1,7 +1,7 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const deliveryController = require('../controllers/delivery.controller');
-const { authenticate, optionalAuth } = require('../middleware/auth');
+const { authenticate } = require('../middleware/auth');
 const { requireRoles, requirePermissions } = require('../middleware/rbac');
 const { ROLES } = require('../config/constants');
 const { validate } = require('../middleware/validate');
@@ -26,17 +26,21 @@ const otpLimiter = rateLimit({
 });
 
 const deliveryRouter = express.Router();
-deliveryRouter.post('/partners/register', optionalAuth, validate(partnerRegisterSchema), deliveryController.registerPartner);
 deliveryRouter.get('/zones', deliveryController.listZones);
 
 deliveryRouter.use(authenticate);
+deliveryRouter.post(
+  '/partners/register',
+  requireRoles(ROLES.SUPER_ADMIN),
+  validate(partnerRegisterSchema),
+  deliveryController.registerPartner
+);
 deliveryRouter.get('/partners', requirePermissions('delivery.manage'), deliveryController.listPartnersAdmin);
 deliveryRouter.put('/partners/:id/verify', requirePermissions('delivery.manage'), validate(partnerVerifySchema), deliveryController.verifyPartnerAdmin);
 deliveryRouter.post('/zones', requirePermissions('delivery.manage'), validate(deliveryZoneSchema), deliveryController.createZone);
 deliveryRouter.post('/assign', requirePermissions('delivery.manage'), validate(assignPartnerSchema), deliveryController.assignOrderToPartner);
 deliveryRouter.post('/settlements', requirePermissions('delivery.manage'), validate(settlementSchema), deliveryController.settlePartnerEarnings);
 
-// Partner self-service portal routes
 deliveryRouter.get('/partner/dashboard', requireRoles(ROLES.DELIVERY_PARTNER), deliveryController.getPartnerDashboard);
 deliveryRouter.put('/partner/availability', requireRoles(ROLES.DELIVERY_PARTNER), validate(partnerAvailabilitySchema), deliveryController.toggleAvailability);
 deliveryRouter.post('/assignments/:id/respond', requireRoles(ROLES.DELIVERY_PARTNER), validate(assignmentRespondSchema), deliveryController.respondToAssignment);

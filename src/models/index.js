@@ -91,7 +91,6 @@ const {
   AdminAuditLog,
 } = models;
 
-// Auth & RBAC
 User.belongsToMany(Role, { through: UserRole, foreignKey: 'user_id', otherKey: 'role_id', as: 'roles' });
 Role.belongsToMany(User, { through: UserRole, foreignKey: 'role_id', otherKey: 'user_id', as: 'users' });
 Role.belongsToMany(Permission, { through: RolePermission, foreignKey: 'role_id', otherKey: 'permission_id', as: 'permissions' });
@@ -99,7 +98,6 @@ Permission.belongsToMany(Role, { through: RolePermission, foreignKey: 'permissio
 User.hasMany(RefreshToken, { foreignKey: 'user_id', as: 'refreshTokens' });
 RefreshToken.belongsTo(User, { foreignKey: 'user_id', as: 'user' });
 
-// Customer
 User.hasOne(CustomerProfile, { foreignKey: 'user_id', as: 'customerProfile' });
 CustomerProfile.belongsTo(User, { foreignKey: 'user_id', as: 'user' });
 User.hasMany(CustomerAddress, { foreignKey: 'user_id', as: 'addresses' });
@@ -111,7 +109,6 @@ WishlistItem.belongsTo(Wishlist, { foreignKey: 'wishlist_id', as: 'wishlist' });
 WishlistItem.belongsTo(Product, { foreignKey: 'product_id', as: 'product' });
 WishlistItem.belongsTo(ProductVariant, { foreignKey: 'variant_id', as: 'variant' });
 
-// Catalogue
 Category.hasMany(Category, { foreignKey: 'parent_id', as: 'children' });
 Category.belongsTo(Category, { foreignKey: 'parent_id', as: 'parent' });
 Category.hasMany(Product, { foreignKey: 'primary_category_id', as: 'primaryProducts' });
@@ -124,6 +121,8 @@ Product.hasMany(ProductImage, { foreignKey: 'product_id', as: 'images' });
 ProductImage.belongsTo(Product, { foreignKey: 'product_id', as: 'product' });
 Product.hasMany(ProductVariant, { foreignKey: 'product_id', as: 'variants' });
 ProductVariant.belongsTo(Product, { foreignKey: 'product_id', as: 'product' });
+ProductVariant.hasMany(ProductImage, { foreignKey: 'variant_id', as: 'images' });
+ProductImage.belongsTo(ProductVariant, { foreignKey: 'variant_id', as: 'variant' });
 Product.hasMany(AttributeValue, { foreignKey: 'product_id', as: 'attributeValues' });
 AttributeValue.belongsTo(Product, { foreignKey: 'product_id', as: 'product' });
 AttributeValue.belongsTo(ProductAttribute, { foreignKey: 'attribute_id', as: 'attribute' });
@@ -134,7 +133,6 @@ Product.hasMany(ProductQuestion, { foreignKey: 'product_id', as: 'questions' });
 ProductQuestion.belongsTo(Product, { foreignKey: 'product_id', as: 'product' });
 ProductQuestion.belongsTo(User, { foreignKey: 'user_id', as: 'askedBy' });
 
-// Inventory
 Warehouse.hasMany(WarehouseStock, { foreignKey: 'warehouse_id', as: 'stockItems' });
 WarehouseStock.belongsTo(Warehouse, { foreignKey: 'warehouse_id', as: 'warehouse' });
 ProductVariant.hasMany(WarehouseStock, { foreignKey: 'variant_id', as: 'warehouseStocks' });
@@ -143,7 +141,6 @@ StockMovement.belongsTo(Warehouse, { foreignKey: 'warehouse_id', as: 'warehouse'
 StockMovement.belongsTo(ProductVariant, { foreignKey: 'variant_id', as: 'variant' });
 StockReservation.belongsTo(ProductVariant, { foreignKey: 'variant_id', as: 'variant' });
 
-// Shopping
 User.hasMany(Cart, { foreignKey: 'user_id', as: 'carts' });
 Cart.belongsTo(User, { foreignKey: 'user_id', as: 'user' });
 Cart.belongsTo(Coupon, { foreignKey: 'coupon_id', as: 'coupon' });
@@ -156,7 +153,6 @@ Coupon.belongsToMany(Category, { through: CouponCategory, foreignKey: 'coupon_id
 Coupon.hasMany(CouponUsage, { foreignKey: 'coupon_id', as: 'usages' });
 CouponUsage.belongsTo(Coupon, { foreignKey: 'coupon_id', as: 'coupon' });
 
-// Orders
 User.hasMany(Order, { foreignKey: 'user_id', as: 'orders' });
 Order.belongsTo(User, { foreignKey: 'user_id', as: 'customer' });
 Order.hasMany(OrderItem, { foreignKey: 'order_id', as: 'items' });
@@ -170,7 +166,6 @@ OrderStatusHistory.belongsTo(Order, { foreignKey: 'order_id', as: 'order' });
 Order.hasOne(OrderCancellation, { foreignKey: 'order_id', as: 'cancellation' });
 OrderCancellation.belongsTo(Order, { foreignKey: 'order_id', as: 'order' });
 
-// Payments & Refunds
 Order.hasMany(Payment, { foreignKey: 'order_id', as: 'payments' });
 Payment.belongsTo(Order, { foreignKey: 'order_id', as: 'order' });
 Payment.hasMany(PaymentTransaction, { foreignKey: 'payment_id', as: 'transactions' });
@@ -185,7 +180,6 @@ RefundItem.belongsTo(Refund, { foreignKey: 'refund_id', as: 'refund' });
 PaymentReconciliation.belongsTo(Payment, { foreignKey: 'payment_id', as: 'payment' });
 PaymentReconciliation.belongsTo(Order, { foreignKey: 'order_id', as: 'order' });
 
-// Returns
 Order.hasMany(ReturnRequest, { foreignKey: 'order_id', as: 'returnRequests' });
 ReturnRequest.belongsTo(Order, { foreignKey: 'order_id', as: 'order' });
 ReturnRequest.belongsTo(User, { foreignKey: 'user_id', as: 'customer' });
@@ -195,7 +189,6 @@ ReturnItem.belongsTo(OrderItem, { foreignKey: 'order_item_id', as: 'orderItem' }
 ReturnRequest.hasOne(ExchangeRequest, { foreignKey: 'return_request_id', as: 'exchangeRequest' });
 ReturnRequest.hasOne(ReturnPickup, { foreignKey: 'return_request_id', as: 'pickup' });
 
-// Delivery & Courier
 User.hasOne(DeliveryPartner, { foreignKey: 'user_id', as: 'deliveryPartner' });
 DeliveryPartner.belongsTo(User, { foreignKey: 'user_id', as: 'user' });
 DeliveryPartner.hasMany(DeliveryDocument, { foreignKey: 'delivery_partner_id', as: 'documents' });
@@ -222,7 +215,6 @@ DeliveryEarning.belongsTo(DeliveryPartner, { foreignKey: 'delivery_partner_id', 
 DeliveryPartner.hasMany(DeliverySettlement, { foreignKey: 'delivery_partner_id', as: 'settlements' });
 DeliverySettlement.belongsTo(DeliveryPartner, { foreignKey: 'delivery_partner_id', as: 'partner' });
 
-// Marketing, Notifications & Support
 User.hasMany(Notification, { foreignKey: 'user_id', as: 'notifications' });
 Notification.belongsTo(User, { foreignKey: 'user_id', as: 'user' });
 User.hasMany(SupportTicket, { foreignKey: 'user_id', as: 'supportTickets' });

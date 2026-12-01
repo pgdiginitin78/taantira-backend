@@ -21,6 +21,7 @@ cartRouter.post('/coupon', validate(couponApplySchema), cartController.applyCoup
 cartRouter.delete('/coupon', cartController.removeCouponFromCart);
 
 const couponsRouter = express.Router();
+couponsRouter.get('/active', cartController.listActiveCoupons);
 couponsRouter.get('/', authenticate, requirePermissions('marketing.manage'), cartController.listCoupons);
 couponsRouter.post('/', authenticate, requirePermissions('marketing.manage'), validate(couponCreateSchema), cartController.createCoupon);
 couponsRouter.put('/:id', authenticate, requirePermissions('marketing.manage'), cartController.updateCoupon);

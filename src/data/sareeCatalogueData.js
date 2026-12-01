@@ -1,8 +1,3 @@
-/**
- * Taantira Complete Saree Catalogue Data (CommonJS)
- * 7 Main Saree Categories -> 42 Subcategories -> 5 Unique Sarees Each = 210 Sarees
- * Plus curated Heritage Saree Jewellery matching rules (no unrelated products).
- */
 
 const MAIN_CATEGORIES = [
   {
@@ -429,7 +424,7 @@ const MAIN_CATEGORIES = [
     ],
   },
   {
-    name: 'Nauvari / 9 Vaari Sarees',
+    name: 'Nauvari / 9 Yards Sarees',
     slug: 'nauvari-sarees',
     description: 'Authentic nine-yard Maharashtrian Nauvari sarees across traditional and ready-to-wear drapes.',
     image_url: '/assets/products/saree-paithani-maroon.jpg',

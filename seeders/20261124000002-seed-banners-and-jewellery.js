@@ -17,7 +17,7 @@ module.exports = {
       },
       {
         title: 'Regal Nauvari Drapes',
-        subtitle: 'Authentic Traditional Paithani, Peshwai, Brahmani, Koli & Ready-to-Wear 9 Vaari Sarees',
+        subtitle: 'Authentic Traditional Paithani, Peshwai, Brahmani, Koli & Ready-to-Wear 9 Yards Sarees',
         image_url: '/assets/banners/hero-festive.jpg',
         cta_text: 'Shop Nauvari',
         cta_link: '/collections/nauvari-sarees',

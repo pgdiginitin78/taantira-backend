@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const { createApp } = require('../src/index');
 const {
+  checkEmailSchema,
+  registerRequestOtpSchema,
   registerSchema,
   loginSchema,
   addressSchema,
@@ -21,6 +23,7 @@ const {
 } = require('../src/services/pricing.service');
 const { requireRoles, requirePermissions } = require('../src/middleware/rbac');
 const { hasValidMagicBytes } = require('../src/middleware/upload');
+const { stripSubdistrictSuffix } = require('../src/services/pincodeLookup.service');
 
 const requestJson = (server, method, path, body = null, headers = {}) =>
   new Promise((resolve, reject) => {
@@ -104,12 +107,25 @@ test('Yup middleware rejects invalid register/checkout/OTP payloads with 422 bef
     assert.equal(badReg.body.code, 'VALIDATION_ERROR');
     assert.ok(badReg.body.errors.email);
     assert.ok(badReg.body.errors.password);
+    assert.ok(badReg.body.errors.otp);
 
-    const badPartner = await requestJson(server, 'POST', '/api/delivery/partners/register', {
+    const disposableCheck = await requestJson(server, 'POST', '/api/auth/check-email', {
+      email: 'fakeuser@mailinator.com',
+    });
+    assert.equal(disposableCheck.status, 422);
+    assert.equal(disposableCheck.body.code, 'DISPOSABLE_EMAIL_NOT_ALLOWED');
+
+    const badLogin = await requestJson(server, 'POST', '/api/auth/login', {
+      email: 'not-an-email',
+      password: '',
+    });
+    assert.equal(badLogin.status, 422);
+
+    const unauthPartner = await requestJson(server, 'POST', '/api/delivery/partners/register', {
       full_name: 'Partner',
       email: 'bad',
     });
-    assert.equal(badPartner.status, 422);
+    assert.equal(unauthPartner.status, 401);
   } finally {
     await new Promise((r) => server.close(r));
   }
@@ -124,13 +140,55 @@ test('Yup schemas enforce business constraints across auth, checkout, UPI, and d
     checkoutSchema.validate({ payment_method: 'stripe', delivery_mode: 'own_partner' })
   );
 
-  const validReg = await registerSchema.validate({
+  await assert.rejects(() => checkEmailSchema.validate({ email: 'bad' }));
+  await assert.rejects(() =>
+    registerSchema.validate({
+      full_name: 'Kavya Sharma',
+      email: 'kavya@taantira.com',
+      phone: '9820012345',
+      password: 'StrongPassword@1',
+    })
+  );
+
+  const validOtpRequest = await registerRequestOtpSchema.validate({
     full_name: 'Kavya Sharma',
     email: 'KAVYA@TAANTIRA.COM',
     phone: '9820012345',
     password: 'StrongPassword@1',
   });
+  assert.equal(validOtpRequest.email, 'kavya@taantira.com');
+
+  const validReg = await registerSchema.validate({
+    full_name: 'Kavya Sharma',
+    email: 'KAVYA@TAANTIRA.COM',
+    phone: '9820012345',
+    password: 'StrongPassword@1',
+    otp: '482910',
+  });
   assert.equal(validReg.email, 'kavya@taantira.com');
+  assert.equal(validReg.otp, '482910');
+
+  const {
+    forgotPasswordRequestOtpSchema,
+    forgotPasswordVerifyOtpSchema,
+    resetPasswordSchema,
+  } = require('../src/validators/auth.validators');
+  await assert.rejects(() => resetPasswordSchema.validate({ email: 'a@b.com', otp: '12', password: 'short' }));
+  const validReset = await resetPasswordSchema.validate({
+    email: 'KAVYA@TAANTIRA.COM',
+    otp: '654321',
+    password: 'NewPassword1',
+  });
+  assert.equal(validReset.email, 'kavya@taantira.com');
+  assert.equal(validReset.otp, '654321');
+  assert.equal(
+    (await forgotPasswordRequestOtpSchema.validate({ email: 'KAVYA@TAANTIRA.COM' })).email,
+    'kavya@taantira.com'
+  );
+  assert.equal(
+    (await forgotPasswordVerifyOtpSchema.validate({ email: 'KAVYA@TAANTIRA.COM', otp: '654321' })).otp,
+    '654321'
+  );
 
   const validOtp = await completeDeliveryOtpSchema.validate({ otp: '482910', cod_collected: true });
   assert.equal(validOtp.otp, '482910');
@@ -262,23 +320,19 @@ test('Catalogue filter service supports multi-select Category, Subcategory, Fabr
     variants: [{ id: 999, stock_qty: 20 }],
   });
 
-  // Multi-select Category filter
   const banarasiAndKanjivaram = filterCatalogueRecords(built, {
     categories: ['banarasi-sarees', 'kanjivaram-sarees'],
   });
   assert.equal(banarasiAndKanjivaram.length, 50);
 
-  // Multi-select Subcategory filter
   const mixedSub = filterCatalogueRecords(built, {
     subcategories: ['pure-banarasi-silk', 'peshwai-nauvari'],
   });
   assert.equal(mixedSub.length, 10);
 
-  // Multi-select Fabric filter (4 Organza subcategories + 1 Linen subcategory = 25)
   const organzaAndLinen = filterCatalogueRecords(built, { fabrics: ['Organza', 'Linen'] });
   assert.equal(organzaAndLinen.length, 25);
 
-  // Combined Category + Fabric + Search filter
   const combinedNauvariCotton = filterCatalogueRecords(built, {
     categories: ['nauvari-sarees'],
     fabrics: ['Cotton'],
@@ -288,14 +342,12 @@ test('Catalogue filter service supports multi-select Category, Subcategory, Fabr
   const searchMatches = filterCatalogueRecords(built, { q: 'Paithani' });
   assert.ok(searchMatches.length >= 20);
 
-  // Empty state intersection
   const impossible = filterCatalogueRecords(built, {
     categories: ['banarasi-sarees'],
     fabrics: ['Linen'],
   });
   assert.equal(impossible.length, 0);
 
-  // 5-angle gallery contract & honest missing-angle state
   const aaradhya = built.find((p) => p.slug === 'aaradhya-burgundy-banarasi-silk-saree');
   const angles = buildGalleryAngles(aaradhya);
   assert.equal(angles.length, 5);
@@ -303,7 +355,6 @@ test('Catalogue filter service supports multi-select Category, Subcategory, Fabr
   assert.equal(angles[1].status, 'image-needed');
   assert.equal(angles[4].status, 'image-needed');
 
-  // Matching jewellery rules
   const nauvariJewels = getMatchingJewellery('nauvari-sarees');
   assert.ok(nauvariJewels.some((j) => j.name.includes('Nath')));
 });
@@ -320,4 +371,233 @@ test('Super Admin exclusive RBAC blocks non-super_admin staff from Category/Subc
   assert.equal(results[0].statusCode, 403);
   assert.equal(results[1].statusCode, 403);
   assert.equal(results[2], 'OK');
+});
+
+test('Pincode subdistrict normalizer cleans Taluka labels and invalid PIN rejects cleanly', async () => {
+  assert.equal(stripSubdistrictSuffix('Haveli Subdistrict'), 'Haveli');
+  assert.equal(stripSubdistrictSuffix('Mulshi Taluka'), 'Mulshi');
+
+  const app = createApp();
+  const server = app.listen(0);
+  try {
+    const badPin = await requestJson(server, 'GET', '/api/checkout/pincode/4110');
+    assert.equal(badPin.status, 400);
+    assert.equal(badPin.body.code, 'INVALID_PINCODE');
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test('Catalogue schemas and buildGalleryAngles support multi-color variants with per-variant angle images', async () => {
+  const { productSchema, productUpdateSchema } = require('../src/validators/catalogue.validators');
+  const { buildGalleryAngles } = require('../src/services/catalogueFilter.service');
+
+  const validMultiVariantPayload = await productSchema.validate({
+    name: 'Test Heritage Silk Saree',
+    slug: 'test-heritage-silk-saree',
+    sku: 'TAN-TEST-01',
+    primary_category_id: 2,
+    description: 'Handwoven pure silk saree with multiple colour variants.',
+    base_price: 15000,
+    sale_price: 12900,
+    fabric: 'Pure Silk',
+    variants: [
+      {
+        sku: 'TAN-TEST-01-WB',
+        size: 'Free Size',
+        color_name: 'Wine Burgundy',
+        color_hex: '#641B32',
+        stock_qty: 10,
+      },
+      {
+        sku: 'TAN-TEST-01-EG',
+        size: 'Free Size',
+        color_name: 'Emerald Green',
+        color_hex: '#125236',
+        price_override: 13500,
+        stock_qty: 6,
+        gallery_images: [
+          { angle_key: 'front', sort_order: 1, image_url: '/api/media/901' },
+          { angle_key: 'border', sort_order: 4, image_url: '/api/media/902' },
+        ],
+      },
+    ],
+  });
+  assert.equal(validMultiVariantPayload.variants.length, 2);
+  assert.equal(validMultiVariantPayload.variants[1].gallery_images.length, 2);
+
+  const validUpdate = await productUpdateSchema.validate({
+    variants: [
+      {
+        id: 10,
+        sku: 'TAN-TEST-01-WB',
+        size: 'Free Size',
+        color_name: 'Wine Burgundy',
+        color_hex: '#641B32',
+        stock_qty: 8,
+      },
+    ],
+  });
+  assert.equal(validUpdate.variants[0].id, 10);
+
+  const mockProduct = {
+    name: 'Test Silk Saree',
+    primaryCategory: { slug: 'pure-banarasi-silk', parent: { slug: 'banarasi-sarees' } },
+    images: [
+      { variant_id: null, sort_order: 1, image_url: '/base-front.jpg' },
+      { variant_id: 22, sort_order: 1, image_url: '/emerald-front.jpg' },
+      { variant_id: 22, sort_order: 4, image_url: '/emerald-border.jpg' },
+    ],
+  };
+
+  const baseAngles = buildGalleryAngles(mockProduct, 11);
+  assert.equal(baseAngles[0].image_url, '/base-front.jpg');
+  assert.equal(baseAngles[1].status, 'image-needed');
+
+  const emeraldAngles = buildGalleryAngles(mockProduct, 22);
+  assert.equal(emeraldAngles[0].image_url, '/emerald-front.jpg');
+  assert.equal(emeraldAngles[3].image_url, '/emerald-border.jpg');
+  assert.equal(emeraldAngles[1].status, 'image-needed');
+});
+
+test('cartItemUpdateSchema validates custom_options updates and calculateCustomOptionFee handles parent category fallback', async () => {
+  const { cartItemUpdateSchema } = require('../src/validators/order.validators');
+
+  const validQtyOnly = await cartItemUpdateSchema.validate({ quantity: 2 });
+  assert.equal(validQtyOnly.quantity, 2);
+  assert.equal(validQtyOnly.custom_options, undefined);
+
+  const validAddonsUpdate = await cartItemUpdateSchema.validate({
+    custom_options: {
+      matching_blouse: true,
+      blouse_stitching_notes: 'Princess cut, 36 bust',
+      petticoat: true,
+      gift_wrap: true,
+      gift_box: false,
+    },
+  });
+  assert.equal(validAddonsUpdate.custom_options.matching_blouse, true);
+  assert.equal(validAddonsUpdate.custom_options.petticoat, true);
+
+  await assert.rejects(() => cartItemUpdateSchema.validate({}));
+
+  const feeWithParentFallback = calculateCustomOptionFee(
+    {
+      matching_blouse: true,
+      petticoat: true,
+      gift_wrap: true,
+      gift_box: true,
+    },
+    {
+      supports_blouse_option: false,
+      supports_petticoat_option: false,
+      parent: {
+        supports_blouse_option: true,
+        supports_petticoat_option: true,
+        supports_gift_options: true,
+      },
+    }
+  );
+  assert.equal(feeWithParentFallback, 1200 + 650 + 150 + 350);
+
+  const feeWhenGiftDisabledOnChild = calculateCustomOptionFee(
+    {
+      matching_blouse: true,
+      petticoat: true,
+      gift_wrap: true,
+      gift_box: true,
+    },
+    {
+      supports_blouse_option: false,
+      supports_petticoat_option: false,
+      supports_gift_options: false,
+      parent: {
+        supports_blouse_option: true,
+        supports_petticoat_option: true,
+        supports_gift_options: true,
+      },
+    }
+  );
+  assert.equal(feeWhenGiftDisabledOnChild, 1200 + 650);
+});
+
+test('Ready-to-wear fee, measurements schema, and itemized order receipt HTML/text templates work properly', async () => {
+  const { cartItemAddSchema } = require('../src/validators/order.validators');
+  const { buildOrderReceiptHtml, buildOrderReceiptText } = require('../src/utils/orderBill');
+
+  const validatedItem = await cartItemAddSchema.validate({
+    product_id: 1,
+    variant_id: 1,
+    quantity: 1,
+    custom_options: {
+      ready_to_wear: 'customise',
+      measurements: { hip_in: '38', waist_in: '30', length_in: '40', bust_in: '36' },
+      matching_blouse: true,
+      gift_wrap: true,
+      tote_bag: true,
+      gift_box: true,
+    },
+  });
+  assert.equal(validatedItem.custom_options.ready_to_wear, 'customise');
+  assert.equal(validatedItem.custom_options.measurements.hip_in, '38');
+
+  const rtwFee = calculateCustomOptionFee(validatedItem.custom_options, {
+    supports_blouse_option: true,
+    supports_petticoat_option: true,
+    supports_gift_options: true,
+  });
+  assert.equal(rtwFee, 1899 + 1200 + 150 + 290 + 350);
+
+  const mockOrder = {
+    order_number: 'TAN-2026-999111',
+    status: 'new',
+    payment_method: 'cod',
+    payment_status: 'pending',
+    delivery_mode: 'own_partner',
+    delivery_otp_code: '482910',
+    subtotal: 18089,
+    discount_amount: 1809,
+    tax_amount: 814,
+    shipping_fee: 0,
+    total_amount: 17094,
+    coupon_code: 'TAANTIRA10',
+    placed_at: '2026-11-25T09:00:00.000Z',
+    customer: { full_name: 'Meera Iyer', email: 'meera@taantira.com', phone: '9820020002' },
+    shippingAddress: {
+      recipient_name: 'Meera Iyer',
+      address_line1: '14 Heritage Lane',
+      taluka: 'Haveli',
+      district: 'Pune',
+      city: 'Pune',
+      state: 'Maharashtra',
+      pincode: '411041',
+      phone: '9820020002',
+    },
+    items: [
+      {
+        product_name: 'Banarasi Silk Saree',
+        sku: 'TAN-BAN-01',
+        color_name: 'Wine Burgundy',
+        size: 'Free Size',
+        quantity: 1,
+        unit_price: 18089,
+        tax_amount: 904,
+        total_price: 18993,
+        custom_options_json: validatedItem.custom_options,
+      },
+    ],
+  };
+
+  const billHtml = buildOrderReceiptHtml(mockOrder, { includeOtp: true });
+  assert.ok(billHtml.includes('TAN-2026-999111'));
+  assert.ok(billHtml.includes('Ready-to-Wear (Customise)'));
+  assert.ok(billHtml.includes('Handloom Tote Bag'));
+  assert.ok(billHtml.includes('Hip:'));
+  assert.ok(billHtml.includes('38 in'));
+  assert.ok(billHtml.includes('482910'));
+  assert.ok(billHtml.includes('TAANTIRA10'));
+
+  const billText = buildOrderReceiptText(mockOrder);
+  assert.ok(billText.includes('GRAND TOTAL:'));
+  assert.ok(billText.includes('Measurements:'));
 });

@@ -14,8 +14,21 @@ const normalizeCsvParam = (value) => {
     .filter(Boolean);
 };
 
-const buildGalleryAngles = (product) => {
-  const images = Array.isArray(product?.images) ? product.images : [];
+const buildGalleryAngles = (product, variantId = null) => {
+  const allImages = Array.isArray(product?.images) ? product.images : [];
+  const baseImages = allImages.filter((img) => !img.variant_id);
+  const variantImages =
+    variantId !== null && variantId !== undefined
+      ? allImages.filter((img) => Number(img.variant_id) === Number(variantId))
+      : [];
+
+  const images =
+    variantImages.length > 0
+      ? variantImages
+      : baseImages.length > 0
+        ? baseImages
+        : allImages;
+
   const mainSlug = product?.primaryCategory?.parent?.slug || product?.primaryCategory?.slug || '';
 
   if (mainSlug === 'jewellery') {

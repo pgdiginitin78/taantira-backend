@@ -63,7 +63,7 @@ const registerPartner = async (req, res, next) => {
 
     const created = await sequelize.transaction(async (transaction) => {
       const user = await User.create(
-        { full_name, email, phone, password_hash, status: 'active' },
+        { full_name, email, phone, password_hash, status: 'active', is_email_verified: true },
         { transaction }
       );
       const dpRole = await Role.findOne({ where: { slug: ROLES.DELIVERY_PARTNER }, transaction });
@@ -80,7 +80,9 @@ const registerPartner = async (req, res, next) => {
           state,
           pincode,
           service_pincodes_json: service_pincodes,
-          approval_status: 'pending',
+          approval_status: 'approved',
+          approved_by: req.user?.id || null,
+          approved_at: new Date(),
           invited_by: req.user?.id || null,
         },
         { transaction }
@@ -92,14 +94,31 @@ const registerPartner = async (req, res, next) => {
       );
 
       await DeliveryDocument.create(
-        { delivery_partner_id: partner.id, doc_type, doc_number_masked, verification_status: 'pending' },
+        {
+          delivery_partner_id: partner.id,
+          doc_type,
+          doc_number_masked,
+          verification_status: 'verified',
+          verified_by: req.user?.id || null,
+          verified_at: new Date(),
+        },
         { transaction }
       );
+
+      await recordAuditLog({
+        actorId: req.user?.id || null,
+        action: 'PARTNER_CREATED',
+        entityType: 'delivery_partner',
+        entityId: partner.id,
+        newValues: { email, partnerCode, city, pincode },
+        ipAddress: req.ip,
+        transaction,
+      });
 
       return { user: { id: user.id, full_name, email, phone }, partner };
     });
 
-    return sendSuccess(res, created, 'Delivery partner application submitted for admin verification', 201);
+    return sendSuccess(res, created, 'Delivery partner created and activated by Super Admin', 201);
   } catch (err) {
     return next(err);
   }
@@ -715,7 +734,6 @@ const getActiveFleetTrackingAdmin = async (req, res, next) => {
   }
 };
 
-// Zones & PIN codes
 const listZones = async (req, res, next) => {
   try {
     const zones = await DeliveryZone.findAll({
@@ -750,7 +768,6 @@ const createZone = async (req, res, next) => {
   }
 };
 
-// Third-Party Manual Courier Shipping
 const bookCourierShipment = async (req, res, next) => {
   try {
     const { order_id, courier_company, awb_number, tracking_url, pickup_date, estimated_delivery_date, notes } = req.body;

@@ -79,5 +79,35 @@ module.exports = (sequelize) => {
     { tableName: 'refresh_tokens' }
   );
 
-  return { User, Role, Permission, UserRole, RolePermission, RefreshToken };
+  const EmailOtpVerification = sequelize.define(
+    'EmailOtpVerification',
+    {
+      id: { type: DataTypes.BIGINT.UNSIGNED, autoIncrement: true, primaryKey: true },
+      email: { type: DataTypes.STRING(180), allowNull: false },
+      purpose: {
+        type: DataTypes.ENUM('register', 'login', 'reset_password'),
+        allowNull: false,
+        defaultValue: 'register',
+      },
+      otp_hash: { type: DataTypes.STRING(128), allowNull: false },
+      attempts: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, defaultValue: 0 },
+      max_attempts: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, defaultValue: 5 },
+      expires_at: { type: DataTypes.DATE, allowNull: false },
+      verified_at: { type: DataTypes.DATE, allowNull: true },
+      consumed_at: { type: DataTypes.DATE, allowNull: true },
+      ip_address: { type: DataTypes.STRING(64), allowNull: true },
+      user_agent: { type: DataTypes.STRING(255), allowNull: true },
+    },
+    { tableName: 'email_otp_verifications' }
+  );
+
+  return {
+    User,
+    Role,
+    Permission,
+    UserRole,
+    RolePermission,
+    RefreshToken,
+    EmailOtpVerification,
+  };
 };

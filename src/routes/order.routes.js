@@ -23,6 +23,7 @@ const ordersRouter = express.Router();
 ordersRouter.use(authenticate);
 ordersRouter.get('/', orderController.listMyOrders);
 ordersRouter.get('/admin/all', requirePermissions('orders.manage'), orderController.listOrdersAdmin);
+ordersRouter.get('/:id/receipt', orderController.downloadOrderReceipt);
 ordersRouter.get('/:id', orderController.getOrderDetail);
 ordersRouter.post('/:id/cancel', validate(cancellationSchema), orderController.cancelOrder);
 ordersRouter.put('/:id/status', requirePermissions('orders.manage'), validate(orderStatusSchema), orderController.updateOrderStatusAdmin);

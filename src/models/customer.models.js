@@ -28,6 +28,8 @@ module.exports = (sequelize) => {
       address_line1: { type: DataTypes.STRING(255), allowNull: false },
       address_line2: { type: DataTypes.STRING(255), allowNull: true },
       landmark: { type: DataTypes.STRING(150), allowNull: true },
+      taluka: { type: DataTypes.STRING(100), allowNull: true },
+      district: { type: DataTypes.STRING(100), allowNull: true },
       city: { type: DataTypes.STRING(100), allowNull: false },
       state: { type: DataTypes.STRING(100), allowNull: false },
       pincode: { type: DataTypes.STRING(12), allowNull: false },

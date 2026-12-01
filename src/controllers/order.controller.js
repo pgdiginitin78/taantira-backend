@@ -26,10 +26,12 @@ const {
 const { ADMIN_ROLES } = require('../config/constants');
 const { placeOrderFromCart } = require('../services/checkout.service');
 const { calculateShippingForPincode, getPublicSettingsMap } = require('../services/pricing.service');
+const { lookupIndianPincode } = require('../services/pincodeLookup.service');
 const { createNotification, getSocketServer } = require('../services/notification.service');
 const { recordAuditLog } = require('../middleware/audit');
 const { sendSuccess } = require('../utils/response');
 const { AppError } = require('../utils/errors');
+const { buildOrderReceiptHtml } = require('../utils/orderBill');
 
 const isAdmin = (user) => (user?.roles || []).some((r) => ADMIN_ROLES.includes(r));
 
@@ -39,7 +41,10 @@ const checkPincode = async (req, res, next) => {
     if (!/^\d{6}$/.test(pincode)) {
       return next(new AppError('Enter a valid 6-digit PIN code', 400, 'INVALID_PINCODE'));
     }
-    const info = await calculateShippingForPincode({ pincode, subtotalAfterDiscount: 0 });
+    const [info, geo] = await Promise.all([
+      calculateShippingForPincode({ pincode, subtotalAfterDiscount: 0 }),
+      lookupIndianPincode(pincode),
+    ]);
     return sendSuccess(res, {
       pincode,
       serviceable: info.isServiceable,
@@ -48,6 +53,13 @@ const checkPincode = async (req, res, next) => {
       zone_name: info.zone?.name || 'Pan-India Courier Zone',
       estimated_hours: info.zone?.estimated_hours || 96,
       shipping_fee: info.shippingFee,
+      location_found: Boolean(geo?.location_found),
+      state: geo?.state || info.zone?.state || '',
+      city: geo?.city || info.zone?.city || '',
+      district: geo?.district || geo?.city || info.zone?.city || '',
+      taluka: geo?.taluka || '',
+      post_offices: geo?.post_offices || [],
+      country: geo?.country || 'India',
     });
   } catch (err) {
     return next(err);
@@ -140,11 +152,42 @@ const getOrderDetail = async (req, res, next) => {
     }
 
     const orderJson = order.toJSON();
-    // Delivery OTP is displayed securely ONLY to the authenticated order owner!
     if (!owner) {
       delete orderJson.delivery_otp_code;
     }
     return sendSuccess(res, orderJson);
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const downloadOrderReceipt = async (req, res, next) => {
+  try {
+    const order = await Order.findByPk(req.params.id, {
+      include: [
+        { model: User, as: 'customer', attributes: ['id', 'full_name', 'email', 'phone'] },
+        { model: OrderItem, as: 'items' },
+        { model: OrderAddress, as: 'shippingAddress' },
+        { model: Payment, as: 'payments' },
+      ],
+    });
+    if (!order) return next(new AppError('Order not found', 404, 'ORDER_NOT_FOUND'));
+
+    const owner = Number(order.user_id) === Number(req.user.id);
+    const staff = isAdmin(req.user);
+    if (!owner && !staff) {
+      return next(new AppError('Access denied for this order receipt', 403, 'FORBIDDEN'));
+    }
+
+    const orderJson = order.toJSON();
+    if (!owner) delete orderJson.delivery_otp_code;
+    const html = buildOrderReceiptHtml(orderJson, { includeOtp: owner });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="Taantira-Receipt-${orderJson.order_number}.html"`
+    );
+    return res.status(200).send(html);
   } catch (err) {
     return next(err);
   }
@@ -260,7 +303,6 @@ const submitUpiUtr = async (req, res, next) => {
     }
 
     await sequelize.transaction(async (transaction) => {
-      // Never mark paid on customer submission! Always awaiting_verification until finance confirms.
       await payment.update(
         {
           customer_utr: req.body.utr_number,
@@ -698,6 +740,7 @@ module.exports = {
   checkout,
   listMyOrders,
   getOrderDetail,
+  downloadOrderReceipt,
   cancelOrder,
   submitUpiUtr,
   verifyPaymentAdmin,

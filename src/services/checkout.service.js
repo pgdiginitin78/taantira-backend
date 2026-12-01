@@ -19,9 +19,11 @@ const {
   StockMovement,
   StockReservation,
   CustomerProfile,
+  User,
 } = require('../models');
 const { computeCartTotals } = require('./pricing.service');
 const { createNotification } = require('./notification.service');
+const { sendOrderReceiptEmail } = require('./email.service');
 const { AppError } = require('../utils/errors');
 
 const generateOrderNumber = () => {
@@ -44,7 +46,11 @@ const placeOrderFromCart = async ({ userId, payload }) => {
             model: Product,
             as: 'product',
             include: [
-              { model: Category, as: 'primaryCategory' },
+              {
+                model: Category,
+                as: 'primaryCategory',
+                include: [{ model: Category, as: 'parent', attributes: ['id', 'supports_blouse_option', 'supports_petticoat_option', 'supports_gift_options'] }],
+              },
               { model: ProductImage, as: 'images' },
             ],
           },
@@ -77,7 +83,6 @@ const placeOrderFromCart = async ({ userId, payload }) => {
       transaction,
     });
 
-    // Lock and verify variant stock
     for (const item of cart.items) {
       const variant = await ProductVariant.findByPk(item.variant_id, {
         transaction,
@@ -175,6 +180,8 @@ const placeOrderFromCart = async ({ userId, payload }) => {
         address_line1: payload.shipping_address.address_line1,
         address_line2: payload.shipping_address.address_line2 || null,
         landmark: payload.shipping_address.landmark || null,
+        taluka: payload.shipping_address.taluka || null,
+        district: payload.shipping_address.district || null,
         city: payload.shipping_address.city,
         state: payload.shipping_address.state,
         pincode: payload.shipping_address.pincode,
@@ -282,7 +289,33 @@ const placeOrderFromCart = async ({ userId, payload }) => {
     return { order, payment, pricing };
   });
 
-  return orderResult;
+  const hydratedOrder = await Order.findByPk(orderResult.order.id, {
+    include: [
+      { model: User, as: 'customer', attributes: ['id', 'full_name', 'email', 'phone'] },
+      { model: OrderItem, as: 'items' },
+      { model: OrderAddress, as: 'shippingAddress' },
+      { model: Payment, as: 'payments' },
+    ],
+  });
+
+  const orderData = hydratedOrder ? hydratedOrder.toJSON() : orderResult.order.toJSON();
+  const recipientEmail =
+    payload.customer_email ||
+    orderData.shippingAddress?.email ||
+    orderData.customer?.email ||
+    null;
+
+  const receiptEmail = await sendOrderReceiptEmail({
+    to: recipientEmail,
+    order: orderData,
+  });
+
+  return {
+    order: orderData,
+    payment: orderResult.payment,
+    pricing: orderResult.pricing,
+    receiptEmail,
+  };
 };
 
 module.exports = { placeOrderFromCart, generateOrderNumber, generateDeliveryOtp };

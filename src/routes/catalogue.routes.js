@@ -7,6 +7,7 @@ const {
   productSchema,
   productUpdateSchema,
   variantSchema,
+  variantUpdateSchema,
   categorySchema,
   collectionSchema,
   reviewSchema,
@@ -31,6 +32,8 @@ productsRouter.post('/', authenticate, requireRoles('super_admin'), validate(pro
 productsRouter.put('/:id', authenticate, requireRoles('super_admin'), validate(productUpdateSchema), catalogueController.updateProduct);
 productsRouter.delete('/:id', authenticate, requireRoles('super_admin'), catalogueController.deleteProduct);
 productsRouter.post('/:id/variants', authenticate, requireRoles('super_admin'), validate(variantSchema), catalogueController.addVariant);
+productsRouter.put('/:id/variants/:variantId', authenticate, requireRoles('super_admin'), validate(variantUpdateSchema), catalogueController.updateVariant);
+productsRouter.delete('/:id/variants/:variantId', authenticate, requireRoles('super_admin'), catalogueController.deleteVariant);
 
 const categoriesRouter = express.Router();
 categoriesRouter.get('/', catalogueController.listCategories);

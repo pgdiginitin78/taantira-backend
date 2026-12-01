@@ -41,11 +41,34 @@ const productIncludeList = [
 
 const serializeProductWithAngles = (productInstance) => {
   const plain = typeof productInstance?.toJSON === 'function' ? productInstance.toJSON() : { ...productInstance };
+  const sortedImages = [...(plain.images || [])].sort((a, b) => {
+    const aIsVar = a.variant_id ? 1 : 0;
+    const bIsVar = b.variant_id ? 1 : 0;
+    if (aIsVar !== bIsVar) return aIsVar - bIsVar;
+    const orderDiff = Number(a.sort_order || 1) - Number(b.sort_order || 1);
+    if (orderDiff !== 0) return orderDiff;
+    return Number(a.id || 0) - Number(b.id || 0);
+  });
+
+  const baseForSerialization = { ...plain, images: sortedImages };
+  const sortedVariants = [...(plain.variants || [])]
+    .sort((a, b) => Number(a.id || 0) - Number(b.id || 0))
+    .map((v) => {
+      const ownImages = sortedImages.filter((img) => Number(img.variant_id) === Number(v.id));
+      return {
+        ...v,
+        images: ownImages,
+        gallery_angles: ownImages.length > 0 ? buildGalleryAngles(baseForSerialization, v.id) : [],
+      };
+    });
+
   return {
     ...plain,
+    images: sortedImages,
+    variants: sortedVariants,
     category: plain.primaryCategory?.parent?.name || plain.primaryCategory?.name || '',
     subcategory: plain.primaryCategory?.parent ? plain.primaryCategory.name : '',
-    gallery_angles: buildGalleryAngles(plain),
+    gallery_angles: buildGalleryAngles(baseForSerialization),
   };
 };
 
@@ -519,9 +542,17 @@ const ANGLE_LABELS = {
   5: 'Fabric & Weave Close-Up',
 };
 
-const buildDistinctGalleryRows = (productId, productName, galleryImages, singleImageUrl) => {
+const buildDistinctGalleryRows = (
+  productId,
+  productName,
+  galleryImages,
+  singleImageUrl = null,
+  variantId = null,
+  colorLabel = ''
+) => {
   const seenUrls = new Set();
   const rows = [];
+  const labelPrefix = colorLabel ? `${productName} (${colorLabel})` : productName;
 
   if (Array.isArray(galleryImages) && galleryImages.length > 0) {
     const sorted = [...galleryImages]
@@ -531,14 +562,15 @@ const buildDistinctGalleryRows = (productId, productName, galleryImages, singleI
     for (const img of sorted) {
       const url = String(img.image_url).trim();
       if (seenUrls.has(url)) {
-        throw new AppError('Each saree angle must use a distinct photo (duplicate URL rejected).', 400, 'DUPLICATE_IMAGE_URL');
+        throw new AppError('Each viewing angle must use a distinct photo (duplicate URL rejected).', 400, 'DUPLICATE_IMAGE_URL');
       }
       seenUrls.add(url);
       const slot = Number(img.sort_order || rows.length + 1);
       rows.push({
         product_id: productId,
+        variant_id: variantId || null,
         image_url: url,
-        alt_text: img.alt_text || `${productName} — ${ANGLE_LABELS[slot] || `Angle ${slot}`}`,
+        alt_text: img.alt_text || `${labelPrefix} — ${ANGLE_LABELS[slot] || `Angle ${slot}`}`,
         is_primary: rows.length === 0,
         sort_order: slot,
       });
@@ -549,8 +581,9 @@ const buildDistinctGalleryRows = (productId, productName, galleryImages, singleI
   if (singleImageUrl && String(singleImageUrl).trim()) {
     rows.push({
       product_id: productId,
+      variant_id: variantId || null,
       image_url: String(singleImageUrl).trim(),
-      alt_text: `${productName} — Main Front View`,
+      alt_text: `${labelPrefix} — Main Front View`,
       is_primary: true,
       sort_order: 1,
     });
@@ -559,7 +592,51 @@ const buildDistinctGalleryRows = (productId, productName, galleryImages, singleI
   return rows;
 };
 
-// Super Admin Catalogue CRUD
+const syncVariantWarehouseAndImages = async ({
+  product,
+  variant,
+  variantPayload,
+  defaultWarehouse,
+  replaceImages = false,
+  transaction,
+}) => {
+  if (defaultWarehouse) {
+    const [wStock, createdStock] = await WarehouseStock.findOrCreate({
+      where: { warehouse_id: defaultWarehouse.id, variant_id: variant.id },
+      defaults: {
+        warehouse_id: defaultWarehouse.id,
+        variant_id: variant.id,
+        quantity_on_hand: Number(variant.stock_qty || 0),
+        reorder_level: Number(variant.low_stock_threshold ?? 5),
+      },
+      transaction,
+    });
+    if (!createdStock && variantPayload.stock_qty !== undefined) {
+      await wStock.update({ quantity_on_hand: Number(variant.stock_qty || 0) }, { transaction });
+    }
+  }
+
+  if (Array.isArray(variantPayload.gallery_images)) {
+    if (replaceImages) {
+      await ProductImage.destroy({
+        where: { product_id: product.id, variant_id: variant.id },
+        transaction,
+      });
+    }
+    const vImages = buildDistinctGalleryRows(
+      product.id,
+      product.name,
+      variantPayload.gallery_images,
+      null,
+      variant.id,
+      variant.color_name
+    );
+    if (vImages.length > 0) {
+      await ProductImage.bulkCreate(vImages, { transaction });
+    }
+  }
+};
+
 const createProduct = async (req, res, next) => {
   try {
     const { variants = [], image_url, gallery_images, ...productFields } = req.body;
@@ -568,9 +645,18 @@ const createProduct = async (req, res, next) => {
       return next(new AppError('Selected category/subcategory not found', 404, 'CATEGORY_NOT_FOUND'));
     }
 
+    const skuSeen = new Set();
+    for (const v of variants) {
+      const normalizedSku = String(v.sku || '').trim().toUpperCase();
+      if (skuSeen.has(normalizedSku)) {
+        return next(new AppError(`Duplicate variant SKU "${v.sku}" in product variants list`, 400, 'DUPLICATE_VARIANT_SKU'));
+      }
+      skuSeen.add(normalizedSku);
+    }
+
     const created = await sequelize.transaction(async (transaction) => {
       const product = await Product.create(productFields, { transaction });
-      const imageRows = buildDistinctGalleryRows(product.id, product.name, gallery_images, image_url);
+      const imageRows = buildDistinctGalleryRows(product.id, product.name, gallery_images, image_url, null);
       if (imageRows.length > 0) {
         await ProductImage.bulkCreate(imageRows, { transaction });
       }
@@ -578,19 +664,23 @@ const createProduct = async (req, res, next) => {
       const defaultWarehouse = await Warehouse.findOne({ where: { is_default: true }, transaction });
       const createdVariants = [];
       for (const v of variants) {
-        const variant = await ProductVariant.create({ ...v, product_id: product.id }, { transaction });
+        const variantColumns = { ...v };
+        const variantGalleryImages = variantColumns.gallery_images;
+        delete variantColumns.id;
+        delete variantColumns.gallery_images;
+        const variant = await ProductVariant.create(
+          { ...variantColumns, product_id: product.id },
+          { transaction }
+        );
+        await syncVariantWarehouseAndImages({
+          product,
+          variant,
+          variantPayload: { ...variantColumns, gallery_images: variantGalleryImages },
+          defaultWarehouse,
+          replaceImages: false,
+          transaction,
+        });
         createdVariants.push(variant);
-        if (defaultWarehouse) {
-          await WarehouseStock.create(
-            {
-              warehouse_id: defaultWarehouse.id,
-              variant_id: variant.id,
-              quantity_on_hand: variant.stock_qty,
-              reorder_level: variant.low_stock_threshold,
-            },
-            { transaction }
-          );
-        }
       }
 
       await recordAuditLog({
@@ -598,7 +688,7 @@ const createProduct = async (req, res, next) => {
         action: 'PRODUCT_CREATED',
         entityType: 'product',
         entityId: product.id,
-        newValues: { ...productFields, image_count: imageRows.length },
+        newValues: { ...productFields, image_count: imageRows.length, variant_count: createdVariants.length },
         ipAddress: req.ip,
         transaction,
       });
@@ -606,7 +696,8 @@ const createProduct = async (req, res, next) => {
       return { product, variants: createdVariants, images: imageRows };
     });
 
-    return sendSuccess(res, created, 'Product created successfully', 201);
+    const hydrated = await Product.findByPk(created.product.id, { include: productIncludeList });
+    return sendSuccess(res, serializeProductWithAngles(hydrated), 'Product created successfully', 201);
   } catch (err) {
     return next(err);
   }
@@ -618,26 +709,101 @@ const updateProduct = async (req, res, next) => {
     if (!product) return next(new AppError('Product not found', 404, 'NOT_FOUND'));
 
     const oldValues = product.toJSON();
-    const { image_url, gallery_images, stock_qty, ...updates } = req.body;
+    const { image_url, gallery_images, stock_qty, variants, ...updates } = req.body;
 
     if (updates.primary_category_id) {
       const category = await Category.findByPk(updates.primary_category_id);
       if (!category) return next(new AppError('Selected category not found', 404, 'CATEGORY_NOT_FOUND'));
     }
 
+    if (Array.isArray(variants)) {
+      if (variants.filter((v) => v.is_active !== false).length === 0) {
+        return next(new AppError('At least one active variant is required for a product', 400, 'VARIANT_REQUIRED'));
+      }
+      const skuSeen = new Set();
+      for (const v of variants) {
+        const normalizedSku = String(v.sku || '').trim().toUpperCase();
+        if (skuSeen.has(normalizedSku)) {
+          return next(new AppError(`Duplicate variant SKU "${v.sku}" in product variants list`, 400, 'DUPLICATE_VARIANT_SKU'));
+        }
+        skuSeen.add(normalizedSku);
+      }
+    }
+
     await sequelize.transaction(async (transaction) => {
       await product.update(updates, { transaction });
 
       if (Array.isArray(gallery_images) || image_url !== undefined) {
-        const imageRows = buildDistinctGalleryRows(product.id, updates.name || product.name, gallery_images, image_url);
-        await ProductImage.destroy({ where: { product_id: product.id }, transaction });
+        const imageRows = buildDistinctGalleryRows(
+          product.id,
+          updates.name || product.name,
+          gallery_images,
+          image_url,
+          null
+        );
+        await ProductImage.destroy({ where: { product_id: product.id, variant_id: null }, transaction });
         if (imageRows.length > 0) {
           await ProductImage.bulkCreate(imageRows, { transaction });
         }
       }
 
-      if (stock_qty !== undefined && product.variants?.[0]) {
+      const defaultWarehouse = await Warehouse.findOne({ where: { is_default: true }, transaction });
+
+      if (Array.isArray(variants)) {
+        const existingById = new Map((product.variants || []).map((ev) => [Number(ev.id), ev]));
+        const retainedIds = new Set();
+
+        for (const vPayload of variants) {
+          const { id, gallery_images: vGallery, ...vColumns } = vPayload;
+          const existing = id ? existingById.get(Number(id)) : null;
+
+          if (existing) {
+            retainedIds.add(Number(existing.id));
+            await existing.update(vColumns, { transaction });
+            await syncVariantWarehouseAndImages({
+              product: { id: product.id, name: updates.name || product.name },
+              variant: existing,
+              variantPayload: { ...vColumns, gallery_images: vGallery },
+              defaultWarehouse,
+              replaceImages: true,
+              transaction,
+            });
+          } else {
+            const createdVar = await ProductVariant.create(
+              { ...vColumns, product_id: product.id },
+              { transaction }
+            );
+            retainedIds.add(Number(createdVar.id));
+            await syncVariantWarehouseAndImages({
+              product: { id: product.id, name: updates.name || product.name },
+              variant: createdVar,
+              variantPayload: { ...vColumns, gallery_images: vGallery },
+              defaultWarehouse,
+              replaceImages: false,
+              transaction,
+            });
+          }
+        }
+
+        for (const existing of product.variants || []) {
+          if (retainedIds.has(Number(existing.id))) continue;
+          const orderUsage = await OrderItem.count({ where: { variant_id: existing.id }, transaction });
+          if (orderUsage > 0) {
+            await existing.update({ is_active: false }, { transaction });
+          } else {
+            await ProductImage.destroy({ where: { product_id: product.id, variant_id: existing.id }, transaction });
+            await WarehouseStock.destroy({ where: { variant_id: existing.id }, transaction });
+            await existing.destroy({ transaction });
+          }
+        }
+      } else if (stock_qty !== undefined && product.variants?.[0]) {
         await product.variants[0].update({ stock_qty: Number(stock_qty) }, { transaction });
+        if (defaultWarehouse) {
+          await WarehouseStock.update(
+            { quantity_on_hand: Number(stock_qty) },
+            { where: { warehouse_id: defaultWarehouse.id, variant_id: product.variants[0].id }, transaction }
+          );
+        }
       }
 
       await recordAuditLog({
@@ -759,8 +925,116 @@ const addVariant = async (req, res, next) => {
   try {
     const product = await Product.findByPk(req.params.id);
     if (!product) return next(new AppError('Product not found', 404, 'NOT_FOUND'));
-    const variant = await ProductVariant.create({ ...req.body, product_id: product.id });
-    return sendSuccess(res, variant, 'Variant added', 201);
+
+    const { gallery_images, ...variantColumns } = req.body;
+    const created = await sequelize.transaction(async (transaction) => {
+      const variant = await ProductVariant.create({ ...variantColumns, product_id: product.id }, { transaction });
+      const defaultWarehouse = await Warehouse.findOne({ where: { is_default: true }, transaction });
+      await syncVariantWarehouseAndImages({
+        product,
+        variant,
+        variantPayload: { ...variantColumns, gallery_images },
+        defaultWarehouse,
+        replaceImages: false,
+        transaction,
+      });
+      await recordAuditLog({
+        actorId: req.user.id,
+        action: 'VARIANT_CREATED',
+        entityType: 'product_variant',
+        entityId: variant.id,
+        newValues: variantColumns,
+        ipAddress: req.ip,
+        transaction,
+      });
+      return variant;
+    });
+
+    const hydrated = await ProductVariant.findByPk(created.id, { include: [{ model: ProductImage, as: 'images' }] });
+    return sendSuccess(res, hydrated, 'Variant added', 201);
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const updateVariant = async (req, res, next) => {
+  try {
+    const variant = await ProductVariant.findOne({
+      where: { id: req.params.variantId, product_id: req.params.id },
+      include: [{ model: Product, as: 'product' }],
+    });
+    if (!variant) return next(new AppError('Variant not found', 404, 'NOT_FOUND'));
+
+    const { gallery_images, ...variantColumns } = req.body;
+    await sequelize.transaction(async (transaction) => {
+      await variant.update(variantColumns, { transaction });
+      const defaultWarehouse = await Warehouse.findOne({ where: { is_default: true }, transaction });
+      await syncVariantWarehouseAndImages({
+        product: variant.product,
+        variant,
+        variantPayload: { ...variantColumns, gallery_images },
+        defaultWarehouse,
+        replaceImages: true,
+        transaction,
+      });
+      await recordAuditLog({
+        actorId: req.user.id,
+        action: 'VARIANT_UPDATED',
+        entityType: 'product_variant',
+        entityId: variant.id,
+        newValues: variantColumns,
+        ipAddress: req.ip,
+        transaction,
+      });
+    });
+
+    const hydrated = await ProductVariant.findByPk(variant.id, { include: [{ model: ProductImage, as: 'images' }] });
+    return sendSuccess(res, hydrated, 'Variant updated');
+  } catch (err) {
+    return next(err);
+  }
+};
+
+const deleteVariant = async (req, res, next) => {
+  try {
+    const variant = await ProductVariant.findOne({
+      where: { id: req.params.variantId, product_id: req.params.id },
+    });
+    if (!variant) return next(new AppError('Variant not found', 404, 'NOT_FOUND'));
+
+    const otherActiveCount = await ProductVariant.count({
+      where: { product_id: req.params.id, id: { [Op.ne]: variant.id }, is_active: true },
+    });
+    if (otherActiveCount === 0 && variant.is_active) {
+      return next(
+        new AppError('Cannot delete or archive the only active variant of a product.', 400, 'LAST_ACTIVE_VARIANT')
+      );
+    }
+
+    const orderUsage = await OrderItem.count({ where: { variant_id: variant.id } });
+    await sequelize.transaction(async (transaction) => {
+      if (orderUsage > 0) {
+        await variant.update({ is_active: false }, { transaction });
+      } else {
+        await ProductImage.destroy({ where: { product_id: req.params.id, variant_id: variant.id }, transaction });
+        await WarehouseStock.destroy({ where: { variant_id: variant.id }, transaction });
+        await variant.destroy({ transaction });
+      }
+      await recordAuditLog({
+        actorId: req.user.id,
+        action: orderUsage > 0 ? 'VARIANT_ARCHIVED' : 'VARIANT_DELETED',
+        entityType: 'product_variant',
+        entityId: variant.id,
+        ipAddress: req.ip,
+        transaction,
+      });
+    });
+
+    return sendSuccess(
+      res,
+      { id: variant.id, archived: orderUsage > 0, deleted: orderUsage === 0 },
+      orderUsage > 0 ? 'Variant archived (referenced by orders)' : 'Variant removed'
+    );
   } catch (err) {
     return next(err);
   }
@@ -784,4 +1058,6 @@ module.exports = {
   deleteCategory,
   createCollection,
   addVariant,
+  updateVariant,
+  deleteVariant,
 };

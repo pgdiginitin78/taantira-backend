@@ -1,3 +1,4 @@
+const { Op } = require('sequelize');
 const {
   sequelize,
   Cart,
@@ -17,6 +18,70 @@ const { computeCartTotals } = require('../services/pricing.service');
 const { recordAuditLog } = require('../middleware/audit');
 const { sendSuccess } = require('../utils/response');
 const { AppError } = require('../utils/errors');
+
+const sanitizeMeasurements = (raw) => {
+  if (!raw || typeof raw !== 'object') return null;
+  const clean = (val) => {
+    const s = String(val ?? '').trim();
+    return s ? s.slice(0, 20) : null;
+  };
+  const m = {
+    hip_in: clean(raw.hip_in),
+    waist_in: clean(raw.waist_in),
+    length_in: clean(raw.length_in),
+    bust_in: clean(raw.bust_in),
+  };
+  return m.hip_in || m.waist_in || m.length_in || m.bust_in ? m : null;
+};
+
+const sanitizeCategoryCustomOptions = (customOptions = null, cat = {}) => {
+  if (!customOptions || typeof customOptions !== 'object') return null;
+  const supportsBlouse = Boolean(cat.supports_blouse_option || cat.parent?.supports_blouse_option);
+  const supportsPetticoat = Boolean(cat.supports_petticoat_option || cat.parent?.supports_petticoat_option);
+  const supportsSareeTailoring = supportsBlouse || supportsPetticoat;
+  const supportsGift =
+    cat.supports_gift_options !== false && cat.parent?.supports_gift_options !== false;
+
+  const rawRtw = customOptions.ready_to_wear;
+  const readyToWear =
+    supportsSareeTailoring && (rawRtw === 'free_size' || rawRtw === 'customise')
+      ? rawRtw
+      : null;
+
+  return {
+    ready_to_wear: readyToWear,
+    measurements:
+      supportsSareeTailoring || cat.supports_customisation
+        ? sanitizeMeasurements(customOptions.measurements)
+        : null,
+    matching_blouse: supportsBlouse ? Boolean(customOptions.matching_blouse) : false,
+    blouse_stitching_notes: supportsBlouse ? customOptions.blouse_stitching_notes || null : null,
+    petticoat: supportsPetticoat ? Boolean(customOptions.petticoat) : false,
+    gift_wrap: supportsGift ? Boolean(customOptions.gift_wrap) : false,
+    gift_box: supportsGift ? Boolean(customOptions.gift_box) : false,
+    tote_bag: supportsGift ? Boolean(customOptions.tote_bag) : false,
+    customisation_notes: cat.supports_customisation ? customOptions.customisation_notes || null : null,
+  };
+};
+
+const canonicalCustomOptionsKey = (opts) => {
+  const obj = opts && typeof opts === 'object' ? opts : {};
+  const m = obj.measurements && typeof obj.measurements === 'object' ? obj.measurements : {};
+  return JSON.stringify({
+    ready_to_wear: obj.ready_to_wear || '',
+    hip_in: m.hip_in || '',
+    waist_in: m.waist_in || '',
+    length_in: m.length_in || '',
+    bust_in: m.bust_in || '',
+    matching_blouse: Boolean(obj.matching_blouse),
+    blouse_stitching_notes: obj.blouse_stitching_notes || '',
+    petticoat: Boolean(obj.petticoat),
+    gift_wrap: Boolean(obj.gift_wrap),
+    gift_box: Boolean(obj.gift_box),
+    tote_bag: Boolean(obj.tote_bag),
+    customisation_notes: obj.customisation_notes || '',
+  });
+};
 
 const getOrCreateActiveCart = async (userId) => {
   let cart = await Cart.findOne({ where: { user_id: userId, status: 'active' } });
@@ -39,7 +104,11 @@ const loadHydratedCart = async (userId, pincode = null) => {
             model: Product,
             as: 'product',
             include: [
-              { model: Category, as: 'primaryCategory' },
+              {
+                model: Category,
+                as: 'primaryCategory',
+                include: [{ model: Category, as: 'parent', attributes: ['id', 'supports_blouse_option', 'supports_petticoat_option', 'supports_gift_options'] }],
+              },
               { model: ProductImage, as: 'images' },
             ],
           },
@@ -77,7 +146,19 @@ const addCartItem = async (req, res, next) => {
     const { product_id, variant_id, quantity = 1, custom_options = null } = req.body;
     const variant = await ProductVariant.findOne({
       where: { id: variant_id, product_id, is_active: true },
-      include: [{ model: Product, as: 'product', include: [{ model: Category, as: 'primaryCategory' }] }],
+      include: [
+        {
+          model: Product,
+          as: 'product',
+          include: [
+            {
+              model: Category,
+              as: 'primaryCategory',
+              include: [{ model: Category, as: 'parent', attributes: ['id', 'supports_blouse_option', 'supports_petticoat_option', 'supports_gift_options'] }],
+            },
+          ],
+        },
+      ],
     });
 
     if (!variant || !variant.product || !variant.product.is_active) {
@@ -89,31 +170,26 @@ const addCartItem = async (req, res, next) => {
       return next(new AppError(`Only ${availableQty} units available in stock`, 409, 'INSUFFICIENT_STOCK'));
     }
 
-    // Sanitize category-dependent options server-side
     const cat = variant.product.primaryCategory || {};
-    const sanitizedOptions = custom_options
-      ? {
-          matching_blouse: cat.supports_blouse_option ? Boolean(custom_options.matching_blouse) : false,
-          blouse_stitching_notes: cat.supports_blouse_option ? custom_options.blouse_stitching_notes || null : null,
-          petticoat: cat.supports_petticoat_option ? Boolean(custom_options.petticoat) : false,
-          gift_wrap: cat.supports_gift_options !== false ? Boolean(custom_options.gift_wrap) : false,
-          gift_box: cat.supports_gift_options !== false ? Boolean(custom_options.gift_box) : false,
-          tote_bag: cat.supports_gift_options !== false ? Boolean(custom_options.tote_bag) : false,
-          customisation_notes: cat.supports_customisation ? custom_options.customisation_notes || null : null,
-        }
-      : null;
+    const sanitizedOptions = sanitizeCategoryCustomOptions(custom_options, cat);
+    const targetOptionsKey = canonicalCustomOptionsKey(sanitizedOptions);
 
     const cart = await getOrCreateActiveCart(req.user.id);
-    const existing = await CartItem.findOne({
+    const existingSameVariant = await CartItem.findAll({
       where: { cart_id: cart.id, product_id, variant_id },
     });
+    const totalVariantQtyInCart = existingSameVariant.reduce((s, r) => s + Number(r.quantity || 0), 0);
+    if (totalVariantQtyInCart + quantity > availableQty) {
+      return next(new AppError(`Maximum available stock is ${availableQty}`, 409, 'INSUFFICIENT_STOCK'));
+    }
 
-    if (existing) {
-      const nextQty = existing.quantity + quantity;
-      if (nextQty > availableQty) {
-        return next(new AppError(`Maximum available stock is ${availableQty}`, 409, 'INSUFFICIENT_STOCK'));
-      }
-      await existing.update({
+    const matchingRow = existingSameVariant.find(
+      (row) => canonicalCustomOptionsKey(row.custom_options_json) === targetOptionsKey
+    );
+
+    if (matchingRow) {
+      const nextQty = matchingRow.quantity + quantity;
+      await matchingRow.update({
         quantity: nextQty,
         ...(sanitizedOptions ? { custom_options_json: sanitizedOptions } : {}),
       });
@@ -139,16 +215,38 @@ const updateCartItem = async (req, res, next) => {
     const cart = await getOrCreateActiveCart(req.user.id);
     const item = await CartItem.findOne({
       where: { id: req.params.itemId, cart_id: cart.id },
-      include: [{ model: ProductVariant, as: 'variant' }],
+      include: [
+        { model: ProductVariant, as: 'variant' },
+        {
+          model: Product,
+          as: 'product',
+          include: [
+            {
+              model: Category,
+              as: 'primaryCategory',
+              include: [{ model: Category, as: 'parent', attributes: ['id', 'supports_blouse_option', 'supports_petticoat_option', 'supports_gift_options'] }],
+            },
+          ],
+        },
+      ],
     });
     if (!item) return next(new AppError('Cart item not found', 404, 'NOT_FOUND'));
 
-    const availableQty = item.variant.stock_qty - item.variant.reserved_qty;
-    if (req.body.quantity > availableQty) {
-      return next(new AppError(`Only ${availableQty} units available in stock`, 409, 'INSUFFICIENT_STOCK'));
+    const updates = {};
+    if (req.body.quantity !== undefined) {
+      const availableQty = item.variant.stock_qty - item.variant.reserved_qty;
+      if (req.body.quantity > availableQty) {
+        return next(new AppError(`Only ${availableQty} units available in stock`, 409, 'INSUFFICIENT_STOCK'));
+      }
+      updates.quantity = req.body.quantity;
     }
 
-    await item.update({ quantity: req.body.quantity });
+    if (req.body.custom_options !== undefined) {
+      const cat = item.product?.primaryCategory || {};
+      updates.custom_options_json = sanitizeCategoryCustomOptions(req.body.custom_options, cat);
+    }
+
+    await item.update(updates);
     const updated = await loadHydratedCart(req.user.id);
     return sendSuccess(res, updated, 'Bag updated');
   } catch (err) {
@@ -200,7 +298,17 @@ const applyCouponToCart = async (req, res, next) => {
           model: CartItem,
           as: 'items',
           include: [
-            { model: Product, as: 'product', include: [{ model: Category, as: 'primaryCategory' }] },
+            {
+              model: Product,
+              as: 'product',
+              include: [
+                {
+                  model: Category,
+                  as: 'primaryCategory',
+                  include: [{ model: Category, as: 'parent', attributes: ['id', 'supports_blouse_option', 'supports_petticoat_option', 'supports_gift_options'] }],
+                },
+              ],
+            },
             { model: ProductVariant, as: 'variant' },
           ],
         },
@@ -235,7 +343,6 @@ const removeCouponFromCart = async (req, res, next) => {
   }
 };
 
-// Coupons Admin & Public Listing
 const listCoupons = async (req, res, next) => {
   try {
     const coupons = await Coupon.findAll({
@@ -297,6 +404,36 @@ const updateCoupon = async (req, res, next) => {
   }
 };
 
+const listActiveCoupons = async (req, res, next) => {
+  try {
+    const now = new Date();
+    const coupons = await Coupon.findAll({
+      where: {
+        is_active: true,
+        starts_at: { [Op.lte]: now },
+        expires_at: { [Op.gte]: now },
+      },
+      attributes: [
+        'id',
+        'code',
+        'description',
+        'discount_type',
+        'discount_value',
+        'min_purchase_amount',
+        'max_discount_amount',
+        'expires_at',
+        'usage_limit',
+        'used_count',
+      ],
+      order: [['min_purchase_amount', 'ASC']],
+    });
+    const eligible = coupons.filter((c) => !c.usage_limit || c.used_count < c.usage_limit);
+    return sendSuccess(res, eligible);
+  } catch (err) {
+    return next(err);
+  }
+};
+
 module.exports = {
   getCart,
   addCartItem,
@@ -305,6 +442,7 @@ module.exports = {
   moveCartItemToWishlist,
   applyCouponToCart,
   removeCouponFromCart,
+  listActiveCoupons,
   listCoupons,
   createCoupon,
   updateCoupon,

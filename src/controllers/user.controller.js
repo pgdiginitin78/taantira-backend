@@ -283,7 +283,7 @@ const subscribeNewsletter = async (req, res, next) => {
     if (!created && !entry.is_subscribed) {
       await entry.update({ is_subscribed: true, subscribed_at: new Date() });
     }
-    return sendSuccess(res, entry, 'Subscribed to Taantira Atelier updates', created ? 201 : 200);
+    return sendSuccess(res, entry, 'Subscribed to Taantira  updates', created ? 201 : 200);
   } catch (err) {
     return next(err);
   }
