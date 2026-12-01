@@ -51,7 +51,7 @@ const env = {
     const host = (process.env.SMTP_HOST || '').trim();
     const port = toInt(process.env.SMTP_PORT, 587);
     const user = (process.env.SMTP_USER || '').trim();
-    const rawPass = process.env.SMTP_PASS || process.env.SMTP_APP_PASSWORD || '';
+    const rawPass = (process.env.SMTP_PASS || process.env.SMTP_APP_PASSWORD || '').trim();
     const pass = host.toLowerCase().includes('gmail.com')
       ? rawPass.replace(/\s+/g, '')
       : rawPass;

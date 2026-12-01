@@ -601,3 +601,64 @@ test('Ready-to-wear fee, measurements schema, and itemized order receipt HTML/te
   assert.ok(billText.includes('GRAND TOTAL:'));
   assert.ok(billText.includes('Measurements:'));
 });
+
+test('errorHandler preserves operational AppError messages in production while masking unexpected 500 errors', () => {
+  const { errorHandler } = require('../src/middleware/errorHandler');
+  const { AppError } = require('../src/utils/errors');
+
+  const prevNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    const makeRes = () => {
+      const state = { status: null, body: null };
+      return {
+        state,
+        status(code) {
+          state.status = code;
+          return this;
+        },
+        json(payload) {
+          state.body = payload;
+          return this;
+        },
+      };
+    };
+
+    const resOp = makeRes();
+    errorHandler(
+      new AppError('SMTP settings missing on server', 503, 'EMAIL_SERVICE_UNCONFIGURED'),
+      {},
+      resOp,
+      () => {}
+    );
+    assert.equal(resOp.state.status, 503);
+    assert.equal(resOp.state.body.code, 'EMAIL_SERVICE_UNCONFIGURED');
+    assert.equal(resOp.state.body.message, 'SMTP settings missing on server');
+
+    const resCrash = makeRes();
+    errorHandler(new Error('secret db stack info'), {}, resCrash, () => {});
+    assert.equal(resCrash.state.status, 500);
+    assert.equal(resCrash.state.body.message, 'Internal server error');
+  } finally {
+    process.env.NODE_ENV = prevNodeEnv;
+  }
+});
+
+test('assertOtpEmailServiceReady rejects with 503 EMAIL_SERVICE_UNCONFIGURED when SMTP and dev preview are both disabled', () => {
+  const envConfig = require('../src/config/env');
+  const { assertOtpEmailServiceReady } = require('../src/services/email.service');
+
+  const prevHost = envConfig.smtp.host;
+  const prevExpose = envConfig.otp.exposeDevOtp;
+  envConfig.smtp.host = '';
+  envConfig.otp.exposeDevOtp = false;
+  try {
+    assert.throws(
+      () => assertOtpEmailServiceReady(),
+      (err) => err.statusCode === 503 && err.code === 'EMAIL_SERVICE_UNCONFIGURED'
+    );
+  } finally {
+    envConfig.smtp.host = prevHost;
+    envConfig.otp.exposeDevOtp = prevExpose;
+  }
+});

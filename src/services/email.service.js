@@ -26,6 +26,16 @@ const DISPOSABLE_EMAIL_DOMAINS = new Set([
 
 let cachedTransporter = null;
 
+const assertOtpEmailServiceReady = () => {
+  if (!getTransporter() && !env.otp.exposeDevOtp) {
+    throw new AppError(
+      'Email verification service is not configured on the server. Please configure SMTP settings to send OTP emails.',
+      503,
+      'EMAIL_SERVICE_UNCONFIGURED'
+    );
+  }
+};
+
 const getTransporter = () => {
   if (!env.smtp.host || !env.smtp.user || !env.smtp.pass) {
     return null;
@@ -35,6 +45,9 @@ const getTransporter = () => {
       host: env.smtp.host,
       port: env.smtp.port,
       secure: env.smtp.secure,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
       auth: {
         user: env.smtp.user,
         pass: env.smtp.pass,
@@ -227,6 +240,7 @@ const sendOrderReceiptEmail = async ({ to, order }) => {
 
 module.exports = {
   verifyEmailDomain,
+  assertOtpEmailServiceReady,
   sendOtpEmail,
   sendRegistrationOtpEmail,
   sendPasswordResetOtpEmail,

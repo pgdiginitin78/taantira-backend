@@ -16,6 +16,7 @@ const {
 const { loadUserAuthContext } = require('../middleware/auth');
 const {
   verifyEmailDomain,
+  assertOtpEmailServiceReady,
   sendRegistrationOtpEmail,
   sendPasswordResetOtpEmail,
 } = require('./email.service');
@@ -112,7 +113,7 @@ const issueEmailOtpRecord = async ({ email, purpose, userAgent = null, ipAddress
     const createdAtMs = new Date(latestActive.created_at || latestActive.createdAt).getTime();
     const elapsedSec = Math.floor((Date.now() - createdAtMs) / 1000);
     const effectiveCooldown = Math.max(0, env.otp.resendCooldownSeconds - 1);
-    if (elapsedSec < effectiveCooldown) {
+    if (Number.isFinite(elapsedSec) && elapsedSec >= 0 && elapsedSec < effectiveCooldown) {
       const waitSeconds = env.otp.resendCooldownSeconds - elapsedSec;
       throw new AppError(
         `Please wait ${waitSeconds}s before requesting a new verification code.`,
@@ -131,7 +132,7 @@ const issueEmailOtpRecord = async ({ email, purpose, userAgent = null, ipAddress
   const otp = String(crypto.randomInt(100000, 1000000));
   const expiresAt = new Date(Date.now() + env.otp.ttlMinutes * 60 * 1000);
 
-  await EmailOtpVerification.create({
+  const createdRecord = await EmailOtpVerification.create({
     email,
     purpose,
     otp_hash: hashEmailOtp(email, otp),
@@ -142,7 +143,7 @@ const issueEmailOtpRecord = async ({ email, purpose, userAgent = null, ipAddress
     user_agent: userAgent,
   });
 
-  return otp;
+  return { id: createdRecord.id, otp };
 };
 
 const verifyEmailOtpRecord = async ({ email, purpose, otp }) => {
@@ -210,19 +211,30 @@ const requestRegistrationOtp = async ({
     throw new AppError('An account with this mobile number already exists.', 409, 'PHONE_EXISTS');
   }
 
-  const otp = await issueEmailOtpRecord({
+  assertOtpEmailServiceReady();
+
+  const otpEntry = await issueEmailOtpRecord({
     email,
     purpose: 'register',
     userAgent,
     ipAddress,
   });
 
-  const mailResult = await sendRegistrationOtpEmail({
-    to: email,
-    fullName: full_name,
-    otp,
-    ttlMinutes: env.otp.ttlMinutes,
-  });
+  let mailResult;
+  try {
+    mailResult = await sendRegistrationOtpEmail({
+      to: email,
+      fullName: full_name,
+      otp: otpEntry.otp,
+      ttlMinutes: env.otp.ttlMinutes,
+    });
+  } catch (mailErr) {
+    await EmailOtpVerification.update(
+      { consumed_at: new Date() },
+      { where: { id: otpEntry.id } }
+    ).catch(() => null);
+    throw mailErr;
+  }
 
   return {
     email,
@@ -302,19 +314,30 @@ const requestPasswordResetOtp = async ({ email, userAgent = null, ipAddress = nu
     throw new AppError('Your account is currently inactive or suspended.', 403, 'ACCOUNT_INACTIVE');
   }
 
-  const otp = await issueEmailOtpRecord({
+  assertOtpEmailServiceReady();
+
+  const otpEntry = await issueEmailOtpRecord({
     email,
     purpose: 'reset_password',
     userAgent,
     ipAddress,
   });
 
-  const mailResult = await sendPasswordResetOtpEmail({
-    to: email,
-    fullName: user.full_name,
-    otp,
-    ttlMinutes: env.otp.ttlMinutes,
-  });
+  let mailResult;
+  try {
+    mailResult = await sendPasswordResetOtpEmail({
+      to: email,
+      fullName: user.full_name,
+      otp: otpEntry.otp,
+      ttlMinutes: env.otp.ttlMinutes,
+    });
+  } catch (mailErr) {
+    await EmailOtpVerification.update(
+      { consumed_at: new Date() },
+      { where: { id: otpEntry.id } }
+    ).catch(() => null);
+    throw mailErr;
+  }
 
   return {
     email,

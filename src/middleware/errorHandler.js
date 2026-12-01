@@ -1,4 +1,5 @@
 const { sendError } = require('../utils/response');
+const { AppError } = require('../utils/errors');
 
 const notFoundHandler = (req, res) => {
   return sendError(res, `Route ${req.method} ${req.originalUrl} not found`, 404, 'NOT_FOUND');
@@ -33,9 +34,11 @@ const errorHandler = (err, req, res, _next) => {
 
   const statusCode = err.statusCode || 500;
   const code = err.code || (statusCode >= 500 ? 'INTERNAL_ERROR' : 'REQUEST_ERROR');
-  const message = statusCode >= 500 && process.env.NODE_ENV === 'production'
-    ? 'Internal server error'
-    : err.message || 'An unexpected error occurred';
+  const isOperationalError = err instanceof AppError || err.isOperational === true;
+  const message =
+    statusCode >= 500 && process.env.NODE_ENV === 'production' && !isOperationalError
+      ? 'Internal server error'
+      : err.message || 'An unexpected error occurred';
 
   return sendError(res, message, statusCode, code, err.details || null);
 };
